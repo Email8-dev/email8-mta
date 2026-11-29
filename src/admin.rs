@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Email8:MTA
 // SPDX-License-Identifier: Apache-2.0
 
-//! Email8:Mta admin - queue viewer, DKIM keys, report status (RFW pages
+//! Email8:Mta admin - queue viewer, DKIM keys, report status (SDUI pages
 //! + data endpoints). Enforces §5.1 hardening on every handler.
 
 use axum::{
@@ -11,10 +11,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use sentin8::rfw::page::*;
-use sentin8::rfw::policy_pages::AdminDataRows;
-use sentin8::rfw::response::AdminUiResponse;
-use sentin8::rfw::widget::*;
+use sentin8::sdui::page::*;
+use sentin8::sdui::policy_pages::AdminDataRows;
+use sentin8::sdui::response::AdminUiResponse;
+use sentin8::sdui::widget::*;
 use uuid::Uuid;
 
 use crate::server::AppState;
@@ -25,13 +25,13 @@ pub struct AdminQuery {
     pub target_env_id: Option<Uuid>,
 }
 
-/// `GET /v1/admin/ui/{page}` - RFW definitions.
+/// `GET /v1/admin/ui/{page}` - SDUI definitions.
 #[utoipa::path(
     get,
     path = "/v1/admin/{page}",
-    params(("page" = String, Path, description = "RFW page name (queue, dkim, reports)")),
+    params(("page" = String, Path, description = "SDUI page name (queue, dkim, reports)")),
     responses(
-        (status = 200, description = "RFW page definition", body = AdminUiResponse),
+        (status = 200, description = "SDUI page definition", body = AdminUiResponse),
         (status = 403, description = "Policy deny"),
         (status = 404, description = "Unknown page"),
     ),
@@ -45,7 +45,7 @@ pub async fn get_admin_ui(
 ) -> Result<Json<AdminUiResponse>, (StatusCode, String)> {
     let a = sentin8::shell::verify_token(&state.core.config, &headers).await?;
     // Step-5 policy decision (Phase 28 §4.3): the queue action governs
-    // the RFW page read - the scope-mirror carries the sibling admin
+    // the SDUI page read - the scope-mirror carries the sibling admin
     // scopes + platform-admin permits for it.
     sentin8::shell::policy::require(
         &state.core.admin.policy,
@@ -220,7 +220,7 @@ pub async fn admin_data(
 /// `POST /v1/admin/{page}` - data endpoints.
 fn queue_page() -> AdminUiPage {
     AdminPage::new("Delivery Queue")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "return_path".into(),
@@ -271,7 +271,7 @@ fn queue_page() -> AdminUiPage {
 
 fn dkim_page() -> AdminUiPage {
     AdminPage::new("DKIM Keys")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "domain".into(),
@@ -315,7 +315,7 @@ fn dkim_page() -> AdminUiPage {
 
 fn reports_page() -> AdminUiPage {
     AdminPage::new("Reports")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "kind".into(),
@@ -492,7 +492,7 @@ async fn domains_data(
 
 fn spam_page() -> AdminUiPage {
     AdminPage::new("Spam Policy")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "hostname".into(),
@@ -543,7 +543,7 @@ fn spam_page() -> AdminUiPage {
 
 fn hooks_page() -> AdminUiPage {
     AdminPage::new("MTA Hooks")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "stage".into(),
@@ -587,7 +587,7 @@ fn hooks_page() -> AdminUiPage {
 
 fn domains_page() -> AdminUiPage {
     AdminPage::new("Domains")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "domain".into(),

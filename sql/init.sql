@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS email8.reports_external (
     received_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- ── MTA policy rows (env-scoped config; admin via RFW) ───────────────────
+-- ── MTA policy rows (env-scoped config; admin via SDUI) ───────────────────
 CREATE TABLE IF NOT EXISTS email8.mta_policy (
     env_id          UUID PRIMARY KEY,
     hostname        TEXT NOT NULL DEFAULT 'mail.local',

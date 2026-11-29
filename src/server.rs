@@ -233,7 +233,7 @@ pub fn routes(router: axum::Router<AppState>) -> axum::Router<AppState> {
         .route("/v1/health", get(health))
         // Internal submit (Store proxies JMAP EmailSubmission/set here).
         .route("/v1/internal/submit", post(crate::submit::submit))
-        // Admin API + RFW (queue viewer, DKIM, reports).
+        // Admin API + SDUI (queue viewer, DKIM, reports).
         .route(
             "/v1/admin/{*page}",
             post(crate::admin::admin_data).get(crate::admin::get_admin_ui),

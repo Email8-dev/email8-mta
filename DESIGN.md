@@ -250,7 +250,7 @@ grants to `email8_mta_service` (no bypass).
 |---|---|---|---|
 | GET | `/v1/health` | none | liveness |
 | POST | `/v1/internal/submit` | user bearer re-verified + Shield `email8:submission:send` (env match) | JMAP submission handoff from Store: fetch blob from Storage, enqueue |
-| GET/POST | `/v1/admin/{*page}` | Shield `email8:admin:queue` etc. | RFW pages `queue`(0xe8d3), `dkim`(0xe068), `reports`(0xe873), `spam`(0xe868), `hooks`(0xe8e1), `domains`(0xe80b); `target_env_id` on data |
+| GET/POST | `/v1/admin/{*page}` | Shield `email8:admin:queue` etc. | SDUI pages `queue`(0xe8d3), `dkim`(0xe068), `reports`(0xe873), `spam`(0xe868), `hooks`(0xe8e1), `domains`(0xe80b); `target_env_id` on data |
 | * | `/v1/admin/policy-sets…`, `/v1/admin/relations…`, `/v1/admin/attributes…` | platform policy admin | shared Shield admin surface |
 
 SMTP/LMTP listeners are raw TCP (§2); the Gate fronts 25/465/587 while

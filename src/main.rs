@@ -8,7 +8,7 @@
 //! See `email8/design/sentin8-email8-mta-technical-design.md`.
 //!
 //! Boot runs on the platform `sentin8-shell` crate for the HTTP surface
-//! (internal submit API, admin/RFW, health); the SMTP/LMTP listeners are
+//! (internal submit API, admin/SDUI, health); the SMTP/LMTP listeners are
 //! dedicated raw-TCP tasks spawned from the state builder (the same
 //! pattern as exchange8-gateway's FIX listeners).
 
