@@ -52,6 +52,26 @@ CREATE INDEX IF NOT EXISTS email8_queue_recipients_msg
 CREATE INDEX IF NOT EXISTS email8_queue_recipients_pending
     ON email8.queue_recipients (env_id, status, next_attempt_at);
 
+-- ── Queue: due-event table + index (the manager loop's scan surface) ─────
+-- The table MUST be created BEFORE `sentin8_queue_due_envs()` below: a
+-- `LANGUAGE sql` function body is validated at CREATE time, so a body
+-- referencing a not-yet-created table fails the whole migration
+-- ("relation email8.queue_events does not exist").
+CREATE TABLE IF NOT EXISTS email8.queue_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id        UUID NOT NULL,
+    message_id    UUID NOT NULL REFERENCES email8.queue_messages(id) ON DELETE CASCADE,
+    queue_name    TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('delivery', 'dsn', 'expiry')),
+    due_at        TIMESTAMPTZ NOT NULL,
+    claimed_at    TIMESTAMPTZ,
+    claimed_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS email8_queue_events_due
+    ON email8.queue_events (env_id, due_at) WHERE claimed_at IS NULL;
+CREATE INDEX IF NOT EXISTS email8_queue_events_msg
+    ON email8.queue_events (message_id);
+
 -- ── Queue: due-event envs (the pump's env discovery - E2E-QUEUE-1) ───────
 -- The queue pump (queue.rs `claim_due_batch`) runs on the service pool
 -- with NO tenant context; the queue tables are FORCE-RLS'd, so a
@@ -70,22 +90,6 @@ AS $$
      WHERE e.due_at <= now() AND e.claimed_at IS NULL
 $$;
 GRANT EXECUTE ON FUNCTION email8.sentin8_queue_due_envs() TO email8_mta_service;
-
--- ── Queue: due-event index (the manager loop's scan surface) ─────────────
-CREATE TABLE IF NOT EXISTS email8.queue_events (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    env_id        UUID NOT NULL,
-    message_id    UUID NOT NULL REFERENCES email8.queue_messages(id) ON DELETE CASCADE,
-    queue_name    TEXT NOT NULL,
-    kind          TEXT NOT NULL CHECK (kind IN ('delivery', 'dsn', 'expiry')),
-    due_at        TIMESTAMPTZ NOT NULL,
-    claimed_at    TIMESTAMPTZ,
-    claimed_by    TEXT
-);
-CREATE INDEX IF NOT EXISTS email8_queue_events_due
-    ON email8.queue_events (env_id, due_at) WHERE claimed_at IS NULL;
-CREATE INDEX IF NOT EXISTS email8_queue_events_msg
-    ON email8.queue_events (message_id);
 
 -- ── Queue quota counters (sender/rcpt/rcpt-domain; legacy 'u' subspace) ──
 CREATE TABLE IF NOT EXISTS email8.queue_quota_counters (
