@@ -23,17 +23,38 @@ pub struct AppState {
     pub pool: sqlx::PgPool,
     pub queue_writer: Arc<QueueWriter>,
     pub core: std::sync::Arc<sentin8::shell::ServiceCore>,
+    /// The boot-loaded M2M workload registry (auth DESIGN §4.3f): the
+    /// cert-first gate of every internal endpoint that a sibling SERVICE
+    /// (not a user) calls - `/v1/internal/submit` accepts the Store's
+    /// `email8:store` workload certificate for a Sieve redirect, exactly
+    /// as Store accepts the MTA's on the ingest hop.
+    pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
 }
 
 pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<AppState> {
     let config = Arc::new(MtaConfig::from_env());
     let queue_writer = Arc::new(QueueWriter::new(core.pool.clone(), config.clone()));
+    // Boot-load the workload registry (fail-open-with-warning: the bearer
+    // path serves while a certificate-workload call fails closed until the
+    // next boot).
+    let workload_registry = match sentin8::auth::workload_registry::WorkloadMap::boot_load(
+        "email8:mta",
+    )
+    .await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(error = %e, "email8:mta: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot");
+            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("email8:mta")
+        }
+    };
     let core = std::sync::Arc::new(core);
     let state = AppState {
         config: config.clone(),
         pool: core.pool.clone(),
         queue_writer: queue_writer.clone(),
         core,
+        workload_registry,
     };
 
     // Sentin8:Policy (Phase 28, §4.2b - shell-owned boot): the shell's
@@ -196,8 +217,60 @@ async fn spawn_tcp_listener(
                     let starttls = starttls.clone();
                     let dnsbl_zones = dnsbl_zones.clone();
                     tokio::spawn(async move {
+                        // An implicit-TLS listener (submissions/465) has no
+                        // plaintext phase at all: RFC 8314 §3.3 makes the TLS
+                        // handshake the first thing on the wire, so the socket
+                        // is wrapped BEFORE the session greets. Handing the raw
+                        // socket to the session made every implicit-TLS
+                        // connection speak cleartext where the client spoke
+                        // TLS (SEC-06).
+                        let stream: crate::smtp_session::BoxedStream = if spec.implicit_tls {
+                            match starttls.clone() {
+                                // The gate prepends a PROXY v2 header ahead
+                                // of EVERY forwarded byte (design §3.3), and
+                                // on an implicit-TLS listener the TLS
+                                // ClientHello is the client's first byte - so
+                                // the header must be consumed BEFORE the
+                                // handshake, exactly as it is before the
+                                // plaintext banner. Leaving it in place made
+                                // the handshake read the v2 signature as a TLS
+                                // record ("corrupt message of type
+                                // InvalidContentType").
+                                Some(upgrader) => {
+                                    let mut plain: crate::smtp_session::BoxedStream =
+                                        Box::new(socket);
+                                    if let Err(e) =
+                                        crate::smtp_session::strip_proxy_v2(&mut plain).await
+                                    {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "email8:mta: implicit-TLS PROXY v2 header rejected"
+                                        );
+                                        return;
+                                    }
+                                    match upgrader.upgrade(plain).await {
+                                        Ok(tls) => tls,
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "email8:mta: implicit-TLS handshake failed"
+                                            );
+                                            return;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    tracing::warn!(
+                                        "email8:mta: implicit-TLS listener has no TLS acceptor - dropping"
+                                    );
+                                    return;
+                                }
+                            }
+                        } else {
+                            Box::new(socket)
+                        };
                         let session = crate::smtp_session::Session::new(
-                            Box::new(socket) as crate::smtp_session::BoxedStream,
+                            stream,
                             cfg,
                             q,
                             pool,

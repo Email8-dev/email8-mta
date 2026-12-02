@@ -253,6 +253,7 @@ impl QueueWriter {
         .bind(raw.len() as i64)
         .bind(source_flags as i32)
         .bind(expires_at)
+        .bind(&metadata)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("insert message: {e}"))?;
@@ -358,21 +359,51 @@ pub async fn submit(
     headers: HeaderMap,
     Json(req): Json<SubmitRequest>,
 ) -> Result<Json<SubmitResponse>, (axum::http::StatusCode, String)> {
-    // Re-verify the caller's scope at Mta (the Store proxy attaches the
-    // user token; Mta never trusts the Store's check alone).
-    let a = sentin8::shell::verify_token(&state.core.config, &headers).await?;
-    // Step-5 policy decision (Phase 28 §4.3): Mta never trusts the
-    // Store's check alone - submission authority is Shield's call.
-    sentin8::shell::policy::require(
-        &state.core.admin.policy,
-        &a,
+    // Two admission paths, each independently authenticated:
+    //
+    // (a) A USER's bearer (the JMAP submission proxy carries the user token
+    //     so Mta re-verifies it and its `email8:submission:send` scope).
+    // (b) A SIBLING SERVICE's workload certificate - the Store forwarding a
+    //     Sieve `redirect` (RFC 5228 §4.2) has no user to speak for: the
+    //     account's own filter decided to forward, and the Store presents
+    //     its enrolled `email8:store` certificate. That identity is resolved
+    //     against the boot-loaded registry and must carry
+    //     `email8:mail:write` (the same scope the Store's own internal
+    //     ingest requires), so the forward cannot be used to escalate.
+    let workload = sentin8::auth::client::resolve_workload_identity(
+        &state.workload_registry,
         &headers,
-        sentin8::shield::EvalTarget::new("email8:submission:send"),
     )
     .await?;
-    let token_env = a.env_id();
-    if token_env != req.env_id && !a.is_platform_admin() {
-        return Err((axum::http::StatusCode::FORBIDDEN, "env mismatch".into()));
+    match workload {
+        Some(identity) => {
+            let auth = sentin8::auth::client::AuthContext::from_workload(identity, Some(req.env_id));
+            sentin8::shell::policy::require(
+                &state.core.admin.policy,
+                &auth,
+                &headers,
+                sentin8::shield::EvalTarget::new("email8:submission:send"),
+            )
+            .await?;
+        }
+        None => {
+            // Re-verify the caller's scope at Mta (the Store proxy attaches
+            // the user token; Mta never trusts the Store's check alone).
+            let a = sentin8::shell::verify_token(&state.core.config, &headers).await?;
+            // Step-5 policy decision (Phase 28 §4.3): Mta never trusts the
+            // Store's check alone - submission authority is Shield's call.
+            sentin8::shell::policy::require(
+                &state.core.admin.policy,
+                &a,
+                &headers,
+                sentin8::shield::EvalTarget::new("email8:submission:send"),
+            )
+            .await?;
+            let token_env = a.env_id();
+            if token_env != req.env_id && !a.is_platform_admin() {
+                return Err((axum::http::StatusCode::FORBIDDEN, "env mismatch".into()));
+            }
+        }
     }
 
     // Fetch the raw message from Storage (certificate identity).

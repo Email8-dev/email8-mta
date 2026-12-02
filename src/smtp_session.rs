@@ -104,6 +104,41 @@ impl AsyncWrite for Shim {
 }
 
 /// Session-level state machine (mta design §2.1).
+/// Consume a leading PROXY v2 header from `stream` (gate design §3.3).
+///
+/// A free function rather than a method because it must run BEFORE the TLS
+/// handshake on an implicit-TLS listener: the gate prepends the header ahead
+/// of every forwarded byte, and on such a listener the client's first byte is
+/// the TLS ClientHello. Wrapping the socket first made rustls read the v2
+/// signature as a TLS record and abort the handshake.
+pub async fn strip_proxy_v2<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+) -> Result<Option<std::net::SocketAddr>, email8::gate::contracts::proxy_parse::ProxyV2Error> {
+    use tokio::io::AsyncReadExt;
+    if !email8::gate::contracts::proxy_parse::accept_proxy_from_env("EMAIL8_MTA_ACCEPT_PROXY") {
+        return Ok(None);
+    }
+    let mut head = [0u8; 16];
+    stream.read_exact(&mut head).await.map_err(|_| {
+        email8::gate::contracts::proxy_parse::ProxyV2Error::Truncated { needed: 16, got: 0 }
+    })?;
+    // The address block's length lives in bytes 14..16.
+    let addr_len = u16::from_be_bytes([head[14], head[15]]) as usize;
+    let mut block = vec![0u8; addr_len];
+    stream.read_exact(&mut block).await.map_err(|_| {
+        email8::gate::contracts::proxy_parse::ProxyV2Error::Truncated {
+            needed: addr_len,
+            got: 0,
+        }
+    })?;
+    let mut full = Vec::with_capacity(16 + addr_len);
+    full.extend_from_slice(&head);
+    full.extend_from_slice(&block);
+    let (addrs, _len) = email8::gate::contracts::proxy_parse::parse_v2_header(&full)?;
+    tracing::debug!(client = %addrs.source, dst = %addrs.destination, "email8:mta: PROXY v2 consumed");
+    Ok(Some(addrs.source))
+}
+
 pub struct Session {
     stream: BoxedStream,
     receiver: Receiver,
@@ -230,32 +265,14 @@ impl Session {
         self
     }
 
-    /// Run the session until QUIT, timeout, or socket close.
-    /// Read + strip a leading PROXY v2 header from the stream, using
-    /// the parsed source address as the session's client IP.
+    /// Read + strip a leading PROXY v2 header, recording the parsed source
+    /// address as the session's client IP.
     async fn consume_proxy_v2(
         &mut self,
     ) -> Result<(), email8::gate::contracts::proxy_parse::ProxyV2Error> {
-        use tokio::io::AsyncReadExt;
-        let mut head = [0u8; 16];
-        self.stream.read_exact(&mut head).await.map_err(|_| {
-            email8::gate::contracts::proxy_parse::ProxyV2Error::Truncated { needed: 16, got: 0 }
-        })?;
-        // The length lives in bytes 14..16; read the address block.
-        let addr_len = u16::from_be_bytes([head[14], head[15]]) as usize;
-        let mut block = vec![0u8; addr_len];
-        self.stream.read_exact(&mut block).await.map_err(|_| {
-            email8::gate::contracts::proxy_parse::ProxyV2Error::Truncated {
-                needed: addr_len,
-                got: 0,
-            }
-        })?;
-        let mut full = Vec::with_capacity(16 + addr_len);
-        full.extend_from_slice(&head);
-        full.extend_from_slice(&block);
-        let (addrs, _len) = email8::gate::contracts::proxy_parse::parse_v2_header(&full)?;
-        self.client_ip = Some(addrs.source.ip());
-        tracing::debug!(client = %addrs.source, dst = %addrs.destination, "email8:mta: PROXY v2 consumed");
+        if let Some(addr) = strip_proxy_v2(&mut self.stream).await? {
+            self.client_ip = Some(addr.ip());
+        }
         Ok(())
     }
 
