@@ -288,6 +288,12 @@ async fn deliver(
 }
 
 /// File a message into a local account via Store's data API.
+///
+/// A local recipient can resolve to a mailing list (`ResolvedAddress::Group`)
+/// rather than an account. Delivering to the list address itself would file
+/// nothing, so the members are each filed a copy - that is what a mailing list
+/// IS. Members that do not resolve to a local account are skipped and logged
+/// (the list is an expansion, not an alias for one mailbox).
 async fn deliver_local(
     pool: &sqlx::PgPool,
     config: &Arc<MtaConfig>,
@@ -321,15 +327,143 @@ async fn deliver_local(
     // The reply is the tagged `ResolvedAddress` enum - only the
     // `account` variant carries a local principal (UUID, not the legacy
     // numeric id).
-    if resolve.get("kind").and_then(|v| v.as_str()) != Some("account") {
-        anyhow::bail!("not a local mailbox: {address}");
+    match resolve.get("kind").and_then(|v| v.as_str()) {
+        Some("account") => {
+            let account_id: uuid::Uuid = resolve
+                .get("account_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("resolve reply missing account_id"))?;
+            file_into_account(
+                &client,
+                config,
+                ev,
+                account_id,
+                address,
+                blob_hash,
+                size,
+                source_flags,
+                spam_pct,
+            )
+            .await
+        }
+        Some("group") => {
+            // A mailing list: one copy per member that resolves locally.
+            let members: Vec<String> = resolve
+                .get("members")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| m.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if members.is_empty() {
+                anyhow::bail!("group {address} has no members");
+            }
+            let mut filed = 0usize;
+            let mut last_err: Option<anyhow::Error> = None;
+            for member in &members {
+                match file_member(
+                    &client,
+                    config,
+                    ev,
+                    member,
+                    blob_hash,
+                    size,
+                    source_flags,
+                    spam_pct,
+                )
+                .await
+                {
+                    Ok(true) => filed += 1,
+                    Ok(false) => {
+                        tracing::info!(
+                            group = %address, member = %member,
+                            "email8:mta: group member is not a local account - skipped"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            group = %address, member = %member, error = %e,
+                            "email8:mta: group member delivery failed"
+                        );
+                        last_err = Some(e);
+                    }
+                }
+            }
+            // The list is satisfied when at least one member got the mail;
+            // a retry would re-file the members that already succeeded.
+            if filed == 0 {
+                return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no group member accepted {address}")));
+            }
+            tracing::info!(group = %address, members = members.len(), filed, "email8:mta: group expanded");
+            Ok(())
+        }
+        other => anyhow::bail!("not a local mailbox: {address} ({other:?})"),
     }
-    let account_id: uuid::Uuid = resolve
-        .get("account_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("resolve reply missing account_id"))?;
+}
 
+/// Resolve one group member and file it. `Ok(false)` = not a local account.
+async fn file_member(
+    client: &reqwest::Client,
+    config: &Arc<MtaConfig>,
+    ev: &DueEvent,
+    member: &str,
+    blob_hash: &str,
+    size: i64,
+    source_flags: i32,
+    spam_pct: Option<f32>,
+) -> anyhow::Result<bool> {
+    let resolve_url = format!(
+        "{}/v1/internal/resolve",
+        config.store_url.trim_end_matches('/')
+    );
+    let resolve: serde_json::Value = client
+        .post(&resolve_url)
+        .json(&serde_json::json!({ "env_id": ev.env_id, "address": member, "sub_addressing": true }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let Some(account_id) = resolve
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .filter(|k| *k == "account")
+        .and_then(|_| {
+            resolve
+                .get("account_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+        })
+    else {
+        return Ok(false);
+    };
+    // Deliver to the member's resolved address so sub-addressing/alias
+    // rewrites (e.g. `bob+list@` → `bob@`) are honoured by ingest.
+    let effective = resolve
+        .get("address")
+        .and_then(|v| v.as_str())
+        .unwrap_or(member);
+    file_into_account(client, config, ev, account_id, effective, blob_hash, size, source_flags, spam_pct)
+        .await?;
+    Ok(true)
+}
+
+/// Ingest a copy of the message into one account.
+#[allow(clippy::too_many_arguments)]
+async fn file_into_account(
+    client: &reqwest::Client,
+    config: &Arc<MtaConfig>,
+    ev: &DueEvent,
+    account_id: uuid::Uuid,
+    delivered_to: &str,
+    blob_hash: &str,
+    size: i64,
+    source_flags: i32,
+    spam_pct: Option<f32>,
+) -> anyhow::Result<()> {
     // 2. Ingest - the spam score rides through so the Store's ingest
     // applies the junk re-file at ≥50 and ham overrides (design §2.3).
     let ingest_url = format!(
@@ -347,7 +481,7 @@ async fn deliver_local(
             "source_flags": source_flags,
             "mailboxes": [],
             "spam_percentage": spam_pct,
-            "delivered_to": address,
+            "delivered_to": delivered_to,
         }))
         .send()
         .await?
