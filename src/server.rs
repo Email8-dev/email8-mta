@@ -85,6 +85,8 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
     // Gate owns the well-known ports; each instance publishes its actual
     // listener map to Valkey for gate discovery). An explicit env-pinned
     // port (dev direct-bind mode) is honored as-is.
+    // ONE upgrader for the whole process (see spawn_tcp_listener).
+    let starttls = build_starttls_upgrader().await;
     let mut bound = Vec::new();
     bound.extend(
         spawn_tcp_listener(
@@ -92,6 +94,7 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
             queue_writer.clone(),
             state.core.pool.clone(),
             state.core.admin.policy.clone(),
+            starttls.clone(),
             config.submission.clone(),
             "submission",
         )
@@ -103,6 +106,7 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
             queue_writer.clone(),
             state.core.pool.clone(),
             state.core.admin.policy.clone(),
+            starttls.clone(),
             config.smtp.clone(),
             "smtp",
         )
@@ -114,6 +118,7 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
             queue_writer.clone(),
             state.core.pool.clone(),
             state.core.admin.policy.clone(),
+            starttls.clone(),
             config.smtps.clone(),
             "submissions",
         )
@@ -125,6 +130,7 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
             queue_writer.clone(),
             state.core.pool.clone(),
             state.core.admin.policy.clone(),
+            starttls.clone(),
             config.lmtp.clone(),
             "lmtp",
         )
@@ -172,6 +178,7 @@ async fn spawn_tcp_listener(
     queue: Arc<QueueWriter>,
     pool: sqlx::PgPool,
     engine: std::sync::Arc<sentin8::shield::PolicyEngine>,
+    starttls: Option<crate::smtp_session::StartTlsUpgrader>,
     spec: crate::config::TcpListenerSpec,
     proto: &'static str,
 ) -> anyhow::Result<Vec<email8::gate::contracts::listener_registry::BoundListener>> {
@@ -179,11 +186,12 @@ async fn spawn_tcp_listener(
     // an env-pinned port binds as-is (dev direct-bind mode).
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", spec.port)).await?;
     let bound_port = listener.local_addr()?.port();
-    // STARTTLS upgrader (platform story 0.1): built from the platform
-    // TLS cert resolver when provisioning succeeds; dev shells without
-    // certs keep `starttls: None` (the command is answered but the
-    // swap is unavailable - logged).
-    let starttls = build_starttls_upgrader().await;
+    // The STARTTLS/implicit-TLS upgrader is passed IN: it is built once for
+    // the process. Building it here gave every listener its own cert
+    // resolver, so a certificate minted through one listener was invisible to
+    // the others and each listener re-ran the whole Acme fetch (and its
+    // backoff) independently.
+    let starttls = starttls.clone();
     let cfg = config.clone();
     let q = queue.clone();
     let pool = pool.clone();
