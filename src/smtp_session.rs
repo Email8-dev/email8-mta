@@ -630,7 +630,11 @@ impl Session {
             let reply = self.finalize_message().await?;
             return Ok(Some(reply));
         }
-        Ok(None)
+        // RFC 3030 §4: EVERY BDAT chunk is answered, one reply per chunk -
+        // the client sends the next chunk only after reading it. Returning
+        // nothing for an intermediate chunk left the client blocked on a
+        // reply that never came (a >1-chunk BDAT send hung until timeout).
+        Ok(Some(Reply::new(250, "OK")))
     }
 
     /// Persist the collected message: inbound pipeline (SPF/DKIM/DMARC/
