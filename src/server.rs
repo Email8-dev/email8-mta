@@ -207,7 +207,11 @@ async fn spawn_tcp_listener(
                         )
                         .with_limits(limits)
                         .with_starttls(starttls)
-                        .with_dnsbl_zones(dnsbl_zones);
+                        .with_dnsbl_zones(dnsbl_zones)
+                        // Submission listeners are MUA-only: no envelope
+                        // before AUTH (MTA design §8). The MX listeners
+                        // (smtp/submissions/lmtp) stay anonymous.
+                        .with_require_auth(matches!(proto, "submission"));
                         if let Err(e) = session.run().await {
                             tracing::debug!(error = %e, "email8:mta: session ended");
                         }

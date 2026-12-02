@@ -139,6 +139,13 @@ pub struct Session {
     starttls_taken: bool,
     /// Story 5.2 - per-env DNSBL zone cache (None disables the gate).
     dnsbl_zones: Option<Arc<crate::dnsbl_config::DnsblZoneCache>>,
+    /// `true` on the submission listeners (587/465): MUAs only, so a
+    /// session there must authenticate before it may name a sender or a
+    /// recipient (RFC 6409 §4.3, MTA design §8 "Rejected defaults:
+    /// accepting DATA before authentication on submission"). The MX
+    /// listeners (25/24) leave this `false` - inbound mail is anonymous
+    /// by definition.
+    require_auth: bool,
 }
 
 impl Session {
@@ -192,6 +199,7 @@ impl Session {
             limits: None,
             starttls: None,
             starttls_taken: false,
+            require_auth: false,
         }
     }
 
@@ -212,6 +220,13 @@ impl Session {
     /// Attach the per-env DNSBL zone cache (story 5.2).
     pub fn with_dnsbl_zones(mut self, cache: Arc<crate::dnsbl_config::DnsblZoneCache>) -> Self {
         self.dnsbl_zones = Some(cache);
+        self
+    }
+
+    /// Mark this listener as a submission (MUA) endpoint: no envelope
+    /// command is accepted before a successful AUTH.
+    pub fn with_require_auth(mut self, require: bool) -> Self {
+        self.require_auth = require;
         self
     }
 
@@ -334,6 +349,36 @@ impl Session {
                 if self.helo.is_none() {
                     self.write_reply(email8::smtp_proto::need_ehlo()).await?;
                     return Ok(false);
+                }
+                // Submission (MUA) listeners accept no envelope before the
+                // session authenticates: without this an anonymous client
+                // could hand us a message to relay (PROTO-02 - the open
+                // relay this service must never be). The MX listeners
+                // leave `require_auth` false - inbound mail is anonymous.
+                if self.require_auth && self.authenticated.is_none() {
+                    self.write_reply(email8::smtp_proto::auth_required()).await?;
+                    return Ok(false);
+                }
+                // Sender-address ownership: an authenticated principal may
+                // only name a sender inside the tenant it authenticated
+                // into. Without this an account could put ANY return path
+                // on mail it submits - i.e. perfectly signed spoofing of a
+                // third party out of our own IPs (SMTP-02).
+                if let Some(sender) = address.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                    // Copy the context out of `self` first: the check awaits,
+                    // and a `&Session` borrow cannot live across an await in
+                    // a `Send` future (the boxed stream is not `Sync`).
+                    if let Some((env, own)) = self
+                        .authenticated
+                        .as_ref()
+                        .map(|a| (a.env_id, a.addresses.clone()))
+                    {
+                        if let Some(reject) = sender_rejected_for(&self.pool, env, &own, sender).await
+                        {
+                            self.write_reply(Reply::new(550, reject)).await?;
+                            return Ok(false);
+                        }
+                    }
                 }
                 // Sender rate limit (design §6 - fixed-window per env;
                 // authenticated senders use their own namespace).
@@ -849,5 +894,71 @@ impl Session {
 
     async fn write_raw(&mut self, s: &str) -> std::io::Result<()> {
         self.stream.write_all(s.as_bytes()).await
+    }
+}
+
+/// The sender-ownership rule as a free function so the session's `Send`
+/// future never holds a `&Session` across an await.
+///
+/// `None` = the address may be used as the return path.
+async fn sender_rejected_for(
+    pool: &sqlx::PgPool,
+    env_id: Uuid,
+    own_addresses: &[String],
+    sender: &str,
+) -> Option<String> {
+    let domain = sender
+        .rsplit_once('@')
+        .map(|(_, d)| d.trim().to_ascii_lowercase())?;
+    if domain.is_empty() {
+        return Some("5.1.7 Malformed sender address".to_string());
+    }
+    // The addresses the session authenticated as are always its own.
+    if own_addresses.iter().any(|a| a.eq_ignore_ascii_case(sender)) {
+        return None;
+    }
+    let Some(mut conn) = acquire_or_skip(pool).await else {
+        return None;
+    };
+    // A domain this tenant hosts.
+    let hosted: Option<bool> = sqlx::query_scalar(
+        "SELECT TRUE FROM email8.domains \
+         WHERE lower(name) = $1 AND env_id = $2 AND is_enabled LIMIT 1",
+    )
+    .bind(&domain)
+    .bind(env_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .unwrap_or(None);
+    if hosted == Some(true) {
+        return None;
+    }
+    // `allow_relaying` widens the allowance to any domain (design §8:
+    // relaying requires explicit per-tenant policy).
+    let relay: Option<bool> =
+        sqlx::query_scalar("SELECT allow_relaying FROM email8.mta_policy WHERE env_id = $1")
+            .bind(env_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap_or(None);
+    if relay == Some(true) {
+        return None;
+    }
+    tracing::info!(
+        sender = %sender, env = %env_id,
+        "email8:mta: sender address is not ours to send as"
+    );
+    Some("5.7.1 Sender address rejected: not an address of the authenticated account".to_string())
+}
+
+/// Acquire a connection, or `None` on a pool blip - a transient database
+/// error must fail OPEN here rather than reject legitimate mail.
+async fn acquire_or_skip(pool: &sqlx::PgPool) -> Option<sqlx::pool::PoolConnection<sqlx::Postgres>> {
+    match pool.acquire().await {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!(error = %e, "email8:mta: sender check skipped (pool)");
+            None
+        }
     }
 }
