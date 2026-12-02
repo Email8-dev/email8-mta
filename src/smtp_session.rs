@@ -328,15 +328,24 @@ impl Session {
             }
             Command::Ehlo { host } | Command::Lhlo { host } => {
                 self.helo = Some(host);
-                let caps = vec![
+                let mut caps = vec![
                     "8BITMIME".to_string(),
                     "SMTPUTF8".to_string(),
                     "PIPELINING".to_string(),
                     "CHUNKING".to_string(),
                     "DSN".to_string(),
                     "ENHANCEDSTATUSCODES".to_string(),
-                    "AUTH XOAUTH2 OAUTHBEARER".to_string(),
                 ];
+                // RFC 3207 §4: STARTTLS is advertised only while the
+                // connection is still plaintext and not already upgraded.
+                // Without this the capability was never offered, so a client
+                // that requires TLS could not discover the upgrade at all -
+                // and `MAIL FROM` on submission is now refused until the
+                // session authenticates, which requires TLS first.
+                if self.starttls.is_some() && !self.starttls_taken {
+                    caps.push("STARTTLS".to_string());
+                }
+                caps.push("AUTH XOAUTH2 OAUTHBEARER".to_string());
                 for line in email8::smtp_proto::ehlo(&self.hostname(), &caps) {
                     self.write_raw(&line).await?;
                 }

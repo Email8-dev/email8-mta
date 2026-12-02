@@ -146,7 +146,15 @@ pub async fn process(
     }
     let (verdict, outcomes) = match thresholds {
         Some(t) => evaluate_tags(&tags, t),
-        None => (SpamVerdict::Allow, vec![]),
+        // No per-env policy configured: still REPORT the tags and the score
+        // (downstream filters read `X-Spam-Status`/`X-Spam-Score`), but do
+        // not gate on them - the verdict stays Allow. Returning no outcomes
+        // at all reported a score of 0 for every message, so a phishing URL
+        // scored zero and the header contract was empty (SEC-05).
+        None => {
+            let (_, reported) = evaluate_tags(&tags, &TagThresholds::default());
+            (SpamVerdict::Allow, reported)
+        }
     };
     let spam = SpamReport {
         verdict,
