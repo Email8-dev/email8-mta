@@ -42,8 +42,31 @@ impl QueueWriter {
         raw: &[u8],
         authenticated: bool,
     ) -> Result<Uuid, String> {
-        self.enqueue_with_spam(env_id, return_path, recipients, raw, authenticated, None)
+        self.enqueue_with_spam(env_id, return_path, recipients, raw, authenticated, None, None)
             .await
+    }
+
+    /// A JMAP-submitted message: carries the sender's principal so the
+    /// delivery pass files the sender's Sent copy (design §2.3).
+    pub async fn enqueue_submitted(
+        &self,
+        env_id: &Uuid,
+        return_path: &str,
+        recipients: &[String],
+        raw: &[u8],
+        sender: Option<(uuid::Uuid, String)>,
+        authenticated: bool,
+    ) -> Result<Uuid, String> {
+        self.enqueue_with_spam(
+            env_id,
+            return_path,
+            recipients,
+            raw,
+            authenticated,
+            None,
+            sender.map(|(a, s)| (Some(a), s)),
+        )
+        .await
     }
 
     /// Enqueue with the pipeline's spam score (stored per recipient;
@@ -57,6 +80,12 @@ impl QueueWriter {
         raw: &[u8],
         authenticated: bool,
         spam_pct: Option<f32>,
+        // The sender's (principal, envelope-sender) for a SUBMITTED
+        // message - the delivery pass files the sender's Sent copy from
+        // it (design §2.3). `None` on the MX/list path; the principal is
+        // `None` on the SASL path (the token binds the USER, and the mail
+        // account is resolved from the address at delivery time).
+        sender: Option<(Option<uuid::Uuid>, String)>,
     ) -> Result<Uuid, String> {
         // 0. Quota check + increment (sender / rcpt / rcpt-domain buckets;
         //    design §6 - `452 4.3.1` on exceed, decremented at terminal
@@ -200,10 +229,22 @@ impl QueueWriter {
         } else {
             message_source::UNAUTHENTICATED
         };
+        // Queue metadata (schema §2): the SENDER binding rides here so the
+        // delivery pass can file the Sent copy without a second
+        // authentication round trip. Absent on MX/list traffic.
+        let metadata = sender
+            .as_ref()
+            .map(|(account, address)| {
+                serde_json::json!({
+                    "sent_account_id": account.map(|a| a.to_string()),
+                    "sent_address": address,
+                })
+            })
+            .unwrap_or_else(|| serde_json::json!({}));
         let message_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO email8.queue_messages
-                   (env_id, return_path, blob_hash, size, source_flags, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6)
+                   (env_id, return_path, blob_hash, size, source_flags, expires_at, metadata)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
                RETURNING id"#,
         )
         .bind(env_id)
@@ -349,7 +390,17 @@ pub async fn submit(
 
     let queue_id = state
         .queue_writer
-        .enqueue(&req.env_id, &req.return_path, &req.recipients, &raw, true)
+        .enqueue_submitted(
+            &req.env_id,
+            &req.return_path,
+            &req.recipients,
+            &raw,
+            // The sender's own copy of the message (design §2.3): the JMAP
+            // submission binds the sender's principal, so the delivery pass
+            // can file the copy without another auth round trip.
+            Some((req.account_id, req.return_path.clone())),
+            true,
+        )
         .await
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
 

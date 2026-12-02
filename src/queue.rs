@@ -184,7 +184,10 @@ async fn deliver(
         .execute(&mut *tx)
         .await;
     let msg = sqlx::query(
-        "SELECT id, env_id, return_path, blob_hash, size, source_flags FROM email8.queue_messages WHERE id = $1",
+        "SELECT id, env_id, return_path, blob_hash, size, source_flags, \
+                metadata->>'sent_account_id' AS sent_account_id, \
+                metadata->>'sent_address' AS sent_address \
+         FROM email8.queue_messages WHERE id = $1",
     )
     .bind(ev.message_id)
     .fetch_optional(&mut *tx)
@@ -209,6 +212,45 @@ async fn deliver(
     let return_path: String = msg.get("return_path");
     let size: i64 = msg.get("size");
     let source_flags: i32 = msg.get("source_flags");
+    // The SENDER's own copy of a submitted message (design §2.3): a
+    // submission carries the sender's account id in the queue metadata, so
+    // the delivery pass files a copy into their Sent mailbox. The recipient
+    // copies ride the recipients rows; this one rides the message row
+    // (one per message, like the message itself).
+    let sent_account_id: Option<Uuid> = msg
+        .try_get::<String, _>("sent_account_id")
+        .ok()
+        .filter(|s| !s.is_empty() && s != "null")
+        .and_then(|s| Uuid::parse_str(&s).ok());
+    let sent_address: Option<String> = msg
+        .try_get::<String, _>("sent_address")
+        .ok()
+        .filter(|s| !s.is_empty() && s != "null");
+
+    // The Sent copy is delivered exactly once per MESSAGE (its own pass over
+    // the same due event would otherwise file it per recipient). First pass
+    // wins; a retry finds the copy already filed and no-ops on the store's
+    // (blob, mailbox) ingest dedup.
+    if sent_address.is_some() || sent_account_id.is_some() {
+        match deliver_sent_copy(
+            pool,
+            config,
+            ev,
+            sent_account_id,
+            sent_address.as_deref().unwrap_or(&return_path),
+            &blob_hash,
+            size,
+        )
+        .await
+        {
+            Ok(()) => tracing::info!(queue = %ev.message_id, "email8:mta: sent copy filed"),
+            Err(e) => {
+                // A failed Sent copy must not re-queue the whole message -
+                // the recipients' delivery already moved on its own track.
+                tracing::warn!(error = %e, queue = %ev.message_id, "email8:mta: sent copy filing failed (delivery unaffected)");
+            }
+        }
+    }
 
     for rcpt in &recipients {
         let address: String = rcpt.get("address");
@@ -284,6 +326,116 @@ async fn deliver(
             }
         }
     }
+    Ok(())
+}
+
+/// File the SENDER's copy of a submitted message into their Sent mailbox
+/// (design §2.3). The recipient copies ride the recipients rows; this one
+/// is filed once per message against the sender account the submission
+/// carried.
+///
+/// The Store's ingest files into explicit mailboxes when given any - the
+/// Sent role is resolved HERE (one Store round trip through the same
+/// cert-presented internal API as every other hop), not in the store: the
+/// MTA owns the submission envelope, so it owns the copy-semantics
+/// decision.
+async fn deliver_sent_copy(
+    pool: &sqlx::PgPool,
+    config: &Arc<MtaConfig>,
+    ev: &DueEvent,
+    sender_account: Option<uuid::Uuid>,
+    sent_address: &str,
+    blob_hash: &str,
+    size: i64,
+) -> anyhow::Result<()> {
+    let client = crate::storage_auth::internal_http_client(pool).await?;
+
+    // Resolve the SENDER's address to their principal (the submission may
+    // have used an alias; the mailboxes table is keyed by principal id).
+    let resolve_url = format!(
+        "{}/v1/internal/resolve",
+        config.store_url.trim_end_matches('/')
+    );
+    let resolve_resp = client
+        .post(&resolve_url)
+        .json(&serde_json::json!({
+            "env_id": ev.env_id,
+            "address": sent_address,
+            "sub_addressing": true,
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<serde_json::Value>()
+        .await?;
+    // fall back to the account id the submission carried when the address
+    // does not resolve (an alias that was deleted since: the submit path
+    // still knew the account).
+    let sender_account = resolve_resp
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .filter(|k| *k == "account")
+        .and_then(|_| {
+            resolve_resp
+                .get("account_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+        })
+        .or(sender_account)
+        .ok_or_else(|| anyhow::anyhow!("sent copy: sender {sent_address} is not a local account"))?;
+
+    // The sender's Sent mailbox id.
+    let mailboxes_url = format!(
+        "{}/v1/internal/mailboxes?env_id={}&account_id={}",
+        config.store_url.trim_end_matches('/'),
+        ev.env_id,
+        sender_account
+    );
+    let mailboxes: serde_json::Value = client
+        .get(&mailboxes_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let sent_mailbox = mailboxes
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|m| {
+                    m.get("role").and_then(|r| r.as_str()).is_some_and(|r| {
+                        r.eq_ignore_ascii_case("sent")
+                    })
+                })
+                .and_then(|m| m.get("id"))
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+        })
+        .ok_or_else(|| anyhow::anyhow!("sender has no Sent mailbox"))?;
+
+    // File the message into ONLY that mailbox - no spam re-file (the
+    // sender's copy is their own outgoing mail), no sieve redirect (their
+    // filter governs INBOUND filing, and a rule re-filing your own Sent
+    // copy would lose it).
+    let ingest_url = format!("{}/v1/internal/ingest", config.store_url.trim_end_matches('/'));
+    let ingest: serde_json::Value = client
+        .post(&ingest_url)
+        .json(&serde_json::json!({
+            "env_id": ev.env_id,
+            "account_id": sender_account,
+            "blob_hash": blob_hash,
+            "size": size,
+            "source": "smtp-sent",
+            "source_flags": 1,
+            "mailboxes": [sent_mailbox],
+            "delivered_to": sent_address,
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let _ = ingest;
     Ok(())
 }
 

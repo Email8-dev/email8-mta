@@ -867,6 +867,14 @@ impl Session {
         // Per-recipient spam score rides the queue row (design §2.2 - the
         // Store's ingest applies junk re-file at ≥50 for local delivery).
         let spam_pct = (!authenticated).then_some(out.spam.score_pct as f32);
+        // An authenticated submission is the user's own outgoing mail, so
+        // the delivery pass must file their Sent copy (design §2.3). The
+        // principal id is not known on the SASL path (the token binds the
+        // user, not the mail account), so the envelope sender rides alone
+        // and the delivery pass resolves it through Store.
+        let sender = authenticated
+            .then(|| (None, mail_from.clone()))
+            .filter(|(_, addr): &(Option<uuid::Uuid>, String)| !addr.is_empty());
         match self
             .queue
             .enqueue_with_spam(
@@ -876,6 +884,7 @@ impl Session {
                 &processed,
                 authenticated,
                 spam_pct,
+                sender,
             )
             .await
         {
