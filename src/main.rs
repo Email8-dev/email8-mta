@@ -39,6 +39,8 @@ mod reports;
 #[allow(dead_code)]
 mod resolver;
 #[allow(dead_code)]
+mod send;
+#[allow(dead_code)]
 mod server;
 #[allow(dead_code)]
 mod smtp_session;

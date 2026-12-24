@@ -250,11 +250,48 @@ grants to `email8_mta_service` (no bypass).
 |---|---|---|---|
 | GET | `/v1/health` | none | liveness |
 | POST | `/v1/internal/submit` | user bearer re-verified + Shield `email8:submission:send` (env match) | JMAP submission handoff from Store: fetch blob from Storage, enqueue |
+| POST | `/v1/send` | M2M workload certificate + Shield `email8:message:send` (tenant via `x-sentin8-target-env-id`) | transactional service-to-service send: inline message (from, to, subject, text/html), MTA builds RFC 5322, DKIM-signs, enqueues through `QueueWriter`; idempotent on `idempotency_key` |
 | GET/POST | `/v1/admin/{*page}` | Shield `email8:admin:queue` etc. | SDUI pages `queue`(0xe8d3), `dkim`(0xe068), `reports`(0xe873), `spam`(0xe868), `hooks`(0xe8e1), `domains`(0xe80b); `target_env_id` on data |
 | * | `/v1/admin/policy-sets…`, `/v1/admin/relations…`, `/v1/admin/attributes…` | platform policy admin | shared Shield admin surface |
 
 SMTP/LMTP listeners are raw TCP (§2); the Gate fronts 25/465/587 while
 24 (LMTP) is platform-internal.
+
+**Transactional send (`POST /v1/send`).** A platform service (Sentin8:Post)
+delivers a notification email without being a mail client. Authentication is
+an **M2M workload certificate** with the granular `email8:message:send`
+scope - deliberately separate from `email8:submission:send` (user mailbox
+submission) so a workload cannot impersonate a mailbox owner. The tenant
+rides `x-sentin8-target-env-id` (the platform tenancy contract). The caller
+sends the message inline (`from`, optional `from_name`, `to[]`, optional
+`reply_to`, `subject`, `text` / `html`, `category`, allow-listed `headers`,
+`idempotency_key`); the MTA builds the RFC 5322 message (plain or
+`multipart/alternative`), strips CR/LF from header values, DKIM-signs with
+the env's active key for the sender domain, and enqueues through the SAME
+`QueueWriter` the SMTP/JMAP paths use (`authenticated = true`, no Sent
+copy - there is no mailbox owner). The sender's domain must be an enabled
+mail domain of the env with an active DKIM key (`email8_domain_not_found`
+/ `email8_sender_address_rejected` / `email8_dkim_key_not_found` 403
+otherwise). A repeat `idempotency_key` for the same env returns the
+original `queue_id` (effectively-once).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Sentin8:Post (post-email8 cert)
+    participant M as email8:mta /v1/send
+    participant S as Shield
+    participant D as email8.domains + dkim_keys
+    participant Q as QueueWriter
+    P->>M: POST /v1/send (x-sentin8-target-env-id: env)
+    M->>S: require email8:message:send (workload ctx)
+    M->>D: sender domain enabled + active DKIM key?
+    D-->>M: yes (else 403)
+    M->>M: build RFC 5322 + DKIM sign
+    M->>Q: enqueue (same queue writer as SMTP)
+    Q-->>M: queue_id
+    M-->>P: 202 {id, queue_id, accepted_at}
+```
 
 **Error codes** (registered): `email8_dmarc_policy_reject` 422,
 `email8_spam_score_reject` 422, `email8_greylisted` 429,
@@ -298,7 +335,9 @@ Sys).
 - **Auth**: XOAuth2/OAuthBearer decode → Sentin8:Auth bearer verify →
   Shield `EvalTarget("email8:submission:send")`; PLAIN is bridged
   to the platform OAuth password grant at `{issuer}/oauth/token` and
-  exists only when `EMAIL8_SASL_BRIDGE=on`.
+  exists only when `EMAIL8_SASL_BRIDGE=on`. The transactional send
+  (`POST /v1/send`) authenticates a workload certificate instead and
+  evaluates `email8:message:send` (no user token involved).
 - **Rate limiting / greylist** (`valkey_limits.rs`): fixed windows
   `e8:{env}:{kind}:{key}:{window}` per `ThrottleKind`
   (Connection/Sender/Rcpt/RcptDomain/RemoteHost/RemoteIp/Ehlo/

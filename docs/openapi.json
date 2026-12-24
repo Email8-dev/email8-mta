@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.1.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/v1/admin/attributes": {
@@ -713,6 +713,55 @@
             "description": "Blob not found in Storage"
           }
         }
+      }
+    },
+    "/v1/send": {
+      "post": {
+        "tags": [
+          "email8-mta"
+        ],
+        "summary": "`POST /v1/send` - transactional service-to-service email.",
+        "description": "# Errors\n\n400 when the tenant or message is invalid, 401 when the caller is not an\nenrolled workload, 403 when the workload lacks `email8:message:send` or\nthe sender domain is not signable, 402 when the queue is full.",
+        "operationId": "email8.message.send",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid message or tenant"
+          },
+          "401": {
+            "description": "Certificate workload not enrolled"
+          },
+          "402": {
+            "description": "Queue full"
+          },
+          "403": {
+            "description": "Missing email8:message:send scope or sender domain refused"
+          }
+        },
+        "security": [
+          {
+            "email8:message:send": []
+          }
+        ]
       }
     }
   },
@@ -1946,6 +1995,110 @@
             }
           }
         ]
+      },
+      "SendRequest": {
+        "type": "object",
+        "description": "A transactional send request (service-to-service; one message per call).",
+        "required": [
+          "from",
+          "to",
+          "subject"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "Category the message belongs to (`transaction|security|marketing|system`\n- carried into the queue metadata for audit and reporting)."
+          },
+          "from": {
+            "type": "string",
+            "description": "Sender address; its domain must be an enabled mail domain of the\nenv with an active DKIM key (`email8_sender_address_rejected` 403\notherwise)."
+          },
+          "from_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional display name for the From header."
+          },
+          "headers": {
+            "type": "object",
+            "description": "Additional RFC 5322 headers (allow-listed: Reply-To, List-Unsubscribe,\nAuto-Submitted are accepted; anything that could forge routing is\nrefused).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "html": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "HTML body (at least one of text/html is required)."
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Caller-supplied dedupe key. A repeat of the same key for the same\nenv returns the original message id (effectively-once)."
+          },
+          "metadata": {
+            "description": "Free-form caller metadata, stored on the queue row."
+          },
+          "reply_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional Reply-To address."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Subject line."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain-text body (at least one of text/html is required)."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One or more recipient addresses."
+          }
+        }
+      },
+      "SendResponse": {
+        "type": "object",
+        "description": "A transactional send response.",
+        "required": [
+          "id",
+          "queue_id",
+          "accepted_at"
+        ],
+        "properties": {
+          "accepted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the message was accepted."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The queued message id (correlation id for delivery events)."
+          },
+          "queue_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The queue message id."
+          }
+        }
       },
       "SubmitRequest": {
         "type": "object",

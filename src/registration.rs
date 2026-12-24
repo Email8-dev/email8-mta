@@ -19,6 +19,10 @@ permit(principal, action == Action::\"email8:submission:send\", resource) when {
 permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"sentin8:sys:admin\") };
 permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"sentin8:sys:org:admin\") };
 permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"sentin8:sys:env:admin\") };
+permit(principal, action == Action::\"email8:message:send\", resource) when { principal.scopes.contains(\"email8:message:send\") };
+permit(principal, action == Action::\"email8:message:send\", resource) when { principal.scopes.contains(\"sentin8:sys:admin\") };
+permit(principal, action == Action::\"email8:message:send\", resource) when { principal.scopes.contains(\"sentin8:sys:org:admin\") };
+permit(principal, action == Action::\"email8:message:send\", resource) when { principal.scopes.contains(\"sentin8:sys:env:admin\") };
 permit(principal, action == Action::\"email8:mail:receive\", resource) when { principal.scopes.contains(\"email8:mail:receive\") };
 permit(principal, action == Action::\"email8:mail:receive\", resource) when { principal.scopes.contains(\"email8:submission:send\") };
 permit(principal, action == Action::\"email8:mail:receive\", resource) when { principal.scopes.contains(\"sentin8:sys:admin\") };

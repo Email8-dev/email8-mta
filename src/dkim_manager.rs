@@ -43,7 +43,7 @@ impl LocalFileSecrets {
 /// One active signing configuration resolved from `dkim_keys`.
 #[derive(Debug, Clone)]
 pub struct ActiveSigner {
-    pub key_id: i64,
+    pub key_id: uuid::Uuid,
     pub domain: String,
     pub selector: String,
     /// Algorithm tag for the DKIM-Signature (a=).
@@ -52,16 +52,16 @@ pub struct ActiveSigner {
     pub key: email8::mail_auth::DkimKey,
 }
 
-/// Load the active signers for an env's domains. Rows join
-/// `dkim_keys` (stage='active') with the domain table.
+/// Load the active signers for an env's domains. Rows come straight from
+/// `dkim_keys` (stage='active'), which carries its own `domain` column -
+/// there is no `domain_id` FK to join through.
 pub async fn load_active_signers(
     conn: &mut sqlx::PgConnection,
     env_id: uuid::Uuid,
 ) -> Result<Vec<ActiveSigner>, String> {
     let rows = sqlx::query(
-        "SELECT k.id, d.name AS domain, k.selector, k.algorithm, k.secret_ref \
+        "SELECT k.id, k.domain AS domain, k.selector, k.algorithm, k.secret_ref \
          FROM email8.dkim_keys k \
-         JOIN email8.domains d ON d.id = k.domain_id \
          WHERE k.env_id = $1 AND k.stage = 'active'",
     )
     .bind(env_id)
@@ -140,7 +140,7 @@ pub fn sign_message(signers: &[ActiveSigner], signing_domain: &str, raw: &[u8]) 
 /// - retiring → retired (after `retire_after` - unpublish DNS first)
 pub async fn advance_rotation(
     pool: &sqlx::PgPool,
-    key_id: i64,
+    key_id: uuid::Uuid,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<&'static str>, String> {
     let mut tx = pool.begin().await.map_err(|e| format!("tx: {e}"))?;
@@ -169,7 +169,7 @@ pub async fn advance_rotation(
     // The next transition window (24h steps; config rows can override).
     let next = now + chrono::Duration::seconds(86400);
     sqlx::query(
-        "UPDATE email8.dkim_keys SET stage = $1, next_transition = $2, updated_at = now() \
+        "UPDATE email8.dkim_keys SET stage = $1, next_transition = $2 \
          WHERE id = $3",
     )
     .bind(new_stage)

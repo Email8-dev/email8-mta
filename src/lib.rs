@@ -19,6 +19,7 @@ pub mod queue;
 pub mod registration;
 pub mod reports;
 pub mod resolver;
+pub mod send;
 pub mod server;
 pub mod smtp_session;
 pub mod storage_auth;

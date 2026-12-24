@@ -48,6 +48,7 @@ Email8:Mta is the **engine room of the mail vertical**: it delivers:
 | 16 | Admin console | Six admin pages (queue, dkim, reports, spam, hooks, domains) rendered in the platform dashboard |
 | 17 | Telemetry | Queue depth/age, spam rate, hourly volume frames on the platform stat property |
 | 18 | Health | Service health endpoint for fleet supervision |
+| 19 | Transactional send (`POST /v1/send`) | Platform services deliver notification email inline (no mail client): workload-certified caller, sender-domain + DKIM validation, RFC 5322 build, enqueue through the same queue |
 
 **What the service does NOT own (business boundary):**
 
@@ -76,6 +77,7 @@ Email8:Mta is the **engine room of the mail vertical**: it delivers:
 | Relay discipline | Relaying denied unless the domain is platform-hosted or policy allows; denials audited |
 | Message acceptance | DATA/BDAT chunking accepted; content-addressed (blake3) blob stored once in Sentin8:Storage, referenced by hash |
 | Loop protection | Over-50 References chains rejected; Return-Path/Received stamped on ingest |
+| Transactional send | Service-to-service email (`POST /v1/send`, M2M `email8:message:send`): sender domain must be enabled with an active DKIM key; message built and signed by the MTA; `idempotency_key` makes a repeat a no-op; delivered through the same durable queue as SMTP |
 
 ### 3.2 Screen mail
 

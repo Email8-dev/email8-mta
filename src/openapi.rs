@@ -26,6 +26,7 @@ use utoipa::OpenApi;
         sentin8::shell::policy_put_set,
         sentin8::shell::policy_test_set,
         crate::submit::submit,
+        crate::send::send,
         crate::admin::admin_data,
         crate::admin::get_admin_ui,
         crate::server::health,
@@ -33,6 +34,8 @@ use utoipa::OpenApi;
     components(schemas(
         email8::contracts::SubmitRequest,
         email8::contracts::SubmitResponse,
+        crate::send::SendRequest,
+        crate::send::SendResponse,
     )),
     security(),
     tags(

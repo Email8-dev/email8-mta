@@ -253,6 +253,7 @@ fn declared_set_passes_enroll_dry_run() {
 /// mirror set must cover each one - see `declared_mirror_covers_every_handler_action`.
 pub(crate) const HANDLER_ACTIONS: &[&str] = &[
     "email8:submission:send",
+    "email8:message:send",
     "email8:mail:receive",
     "email8:admin:queue",
     "email8:admin:reports",

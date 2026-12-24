@@ -44,6 +44,11 @@ graph TD
 - M2M: certificate identity (CERTFREE-4V) - the MTA's own workload cert
   presents in the TLS handshake for Storage and Store internal calls; no
   secrets in tables.
+- Transactional send (`POST /v1/send`): a platform service delivers a
+  notification email inline (from, to, subject, text/html) with its
+  workload certificate and the `email8:message:send` scope; the MTA builds
+  the RFC 5322 message, DKIM-signs it with the env's active key, and
+  enqueues through the same queue writer as SMTP submission.
 
 See the vertical group docs (`email8/README.md`) for the plane
 overview.
