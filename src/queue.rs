@@ -79,7 +79,7 @@ struct DueEvent {
 
 /// Claim up to 16 due events per pass (SKIP LOCKED), per env.
 ///
-/// E2E-QUEUE-1 (the pump contract): the queue tables are FORCE-RLS'd,
+/// (the pump contract): the queue tables are FORCE-RLS'd,
 /// and this worker runs on the service pool with NO user context - a
 /// context-less claim returned zero rows silently and NO delivery ever
 /// fired. The SDK outbox-relay precedent applies: the due ENVs surface
@@ -148,7 +148,7 @@ async fn process_event(
         "dsn" => Ok(()), // DSNs are generated inline at terminal state
         _ => Ok(()),
     }?;
-    // Release the claim row (stamped - E2E-QUEUE-1: the queue tables
+    // Release the claim row (stamped -: the queue tables
     // are FORCE-RLS'd and the pool has no ambient context).
     let mut tx = pool.begin().await?;
     let _ = sqlx::query("SELECT sentin8_set_tenant_context($1)")
@@ -176,7 +176,7 @@ async fn deliver(
     ev: &DueEvent,
 ) -> anyhow::Result<()> {
     // Load message + its scheduled recipients (ONE stamped transaction -
-    // E2E-QUEUE-1: FORCE-RLS queue tables return zero rows without the
+    // FORCE-RLS queue tables return zero rows without the
     // env context, and the context is transaction-local).
     let mut tx = pool.begin().await?;
     let _ = sqlx::query("SELECT sentin8_set_tenant_context($1)")
@@ -851,7 +851,7 @@ fn extract_status_code(reply: &str) -> String {
 
 /// Mark a recipient terminal (completed / permanent_failure) and release
 /// the quota buckets it consumed at enqueue time (design §6 - decrement
-/// at terminal recipient state). ONE stamped transaction (E2E-QUEUE-1).
+/// at terminal recipient state). ONE stamped transaction.
 async fn mark_terminal(
     pool: &sqlx::PgPool,
     env_id: &uuid::Uuid,
@@ -946,7 +946,7 @@ async fn schedule_retry(
     let delay_secs = schedule[idx];
     let next_at = chrono::Utc::now() + chrono::Duration::seconds(delay_secs as i64);
 
-    // ONE stamped transaction (E2E-QUEUE-1: FORCE-RLS queue tables).
+    // ONE stamped transaction (FORCE-RLS queue tables).
     let mut tx = pool.begin().await?;
     let _ = sqlx::query("SELECT sentin8_set_tenant_context($1)")
         .bind(ev.env_id)
@@ -986,7 +986,7 @@ async fn expire(
     queue: &Arc<QueueWriter>,
     ev: &DueEvent,
 ) -> anyhow::Result<()> {
-    // ONE stamped transaction (E2E-QUEUE-1: FORCE-RLS queue tables).
+    // ONE stamped transaction (FORCE-RLS queue tables).
     let mut tx = pool.begin().await?;
     let _ = sqlx::query("SELECT sentin8_set_tenant_context($1)")
         .bind(ev.env_id)

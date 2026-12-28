@@ -146,7 +146,7 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
     // The service_type MUST be the colon registry form (`email8:mta` -
     // captain's registry key and the gate's `captain:svc:`/
     // `captain:listeners:` lookups); the dash form is the BINARY name
-    // only (E2E-GATE-1: a dash-form publish left the gate without a
+    // only (a dash-form publish left the gate without a
     // listener map - it fell back to catalog ports nobody binds).
     email8::gate::contracts::listener_registry::publish(
         &config.valkey_url,
@@ -231,7 +231,7 @@ async fn spawn_tcp_listener(
                         // is wrapped BEFORE the session greets. Handing the raw
                         // socket to the session made every implicit-TLS
                         // connection speak cleartext where the client spoke
-                        // TLS (SEC-06).
+                        // TLS.
                         let stream: crate::smtp_session::BoxedStream = if spec.implicit_tls {
                             match starttls.clone() {
                                 // The gate prepends a PROXY v2 header ahead

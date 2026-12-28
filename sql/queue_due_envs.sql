@@ -3,7 +3,7 @@
 -- SPDX-FileCopyrightText: Copyright Contributors to the Email8:MTA
 -- SPDX-License-Identifier: Apache-2.0
 
--- ── Queue: due-event envs (the pump's env discovery - E2E-QUEUE-1) ───────
+-- ── Queue: due-event envs (the pump's env discovery) ───────
 -- The queue pump (queue.rs `claim_due_batch`) runs on the service pool
 -- with NO tenant context; the queue tables are FORCE-RLS'd, so a
 -- context-less claim returns ZERO rows silently (no delivery ever

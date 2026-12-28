@@ -72,7 +72,7 @@ CREATE INDEX IF NOT EXISTS email8_queue_events_due
 CREATE INDEX IF NOT EXISTS email8_queue_events_msg
     ON email8.queue_events (message_id);
 
--- ── Queue: due-event envs (the pump's env discovery - E2E-QUEUE-1) ───────
+-- ── Queue: due-event envs (the pump's env discovery) ───────
 -- The queue pump (queue.rs `claim_due_batch`) runs on the service pool
 -- with NO tenant context; the queue tables are FORCE-RLS'd, so a
 -- context-less claim returns ZERO rows silently (no delivery ever

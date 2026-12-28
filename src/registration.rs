@@ -13,7 +13,7 @@ use sentin8::registration::{
 use utoipa::OpenApi;
 
 /// The Shield text of the declared scope-mirror set - public so the
-/// policy wiring tests (POLICY-7) assert against the REAL seed.
+/// policy wiring tests assert against the REAL seed.
 pub const SCOPE_MIRROR_POLICIES: &str = "permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"email8:submission:send\") };
 permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"email8:mail:receive\") };
 permit(principal, action == Action::\"email8:submission:send\", resource) when { principal.scopes.contains(\"sentin8:sys:admin\") };
@@ -139,7 +139,7 @@ const M2M_GRANTS: &[M2mGrant] = &[
         ],
     },
     M2mGrant {
-        // The TLS-plane hostname resolver's lookup workload (TLS-RLS-4): cache
+        // The TLS-plane hostname resolver's lookup workload cache
         // miss calls Sys `GET /v1/resolve/hostname` - without this
         // declared row user-token requests 401 at identity resolution
         // ("workload 'email8-mta-tls' is not enrolled" - observed in the
@@ -308,7 +308,7 @@ const SQL_3_AUDIT: &str = include_str!("../sql/audit.sql");
 const SQL_5_QUEUE_DUE_ENVS: &str = include_str!("../sql/queue_due_envs.sql");
 
 fn openapi_spec() -> serde_json::Value {
-    // Portable stub when #[path]-included from tests (POLICY-7): the real
+    // Portable stub when #[path]-included from tests the real
     // derive lives in the crate's openapi module, which tests don't link.
     #[cfg(not(test))]
     {
@@ -353,7 +353,7 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
                 sql: SQL_3_AUDIT,
             },
             SqlMigration {
-                // v5 (E2E-QUEUE-1): the queue pump's due-env discovery
+                // v5 the queue pump's due-env discovery
                 // helper (`email8.sentin8_queue_due_envs()` - SECURITY
                 // DEFINER) - the FORCE-RLS queue tables need the
                 // outbox-relay's per-env claim pattern.

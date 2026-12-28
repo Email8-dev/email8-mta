@@ -281,7 +281,7 @@ impl QueueWriter {
             let _ = recipient_id;
         }
 
-        // ONE due event per MESSAGE (not per recipient - E2E-QUEUE-2: N
+        // ONE due event per MESSAGE (not per recipient -: N
         // per-recipient events all land in the first claim batch and each
         // deliver loop processes ALL scheduled recipients, multiplying
         // deliveries N_recipients x N_events; 3 RCPTs delivered 9

@@ -150,7 +150,7 @@ pub async fn process(
         // (downstream filters read `X-Spam-Status`/`X-Spam-Score`), but do
         // not gate on them - the verdict stays Allow. Returning no outcomes
         // at all reported a score of 0 for every message, so a phishing URL
-        // scored zero and the header contract was empty (SEC-05).
+        // scored zero and the header contract was empty.
         None => {
             let (_, reported) = evaluate_tags(&tags, &TagThresholds::default());
             (SpamVerdict::Allow, reported)

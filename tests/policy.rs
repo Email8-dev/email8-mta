@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Email8:MTA
 // SPDX-License-Identifier: Apache-2.0
 
-//! MTA:policy policy wiring tests (Phase 28, POLICY-7).
+//! MTA:policy policy wiring tests (Phase 28).
 //!
 //! Per sentin8/design/sentin8-policy-technical-design.md §6 (Definition
 //! of Done 4.2(g)) - proves the email8:mta wiring with the REAL seeded

@@ -378,7 +378,7 @@ impl Session {
                 }
                 // Submission (MUA) listeners accept no envelope before the
                 // session authenticates: without this an anonymous client
-                // could hand us a message to relay (PROTO-02 - the open
+                // could hand us a message to relay (the open
                 // relay this service must never be). The MX listeners
                 // leave `require_auth` false - inbound mail is anonymous.
                 if self.require_auth && self.authenticated.is_none() {
@@ -389,7 +389,7 @@ impl Session {
                 // only name a sender inside the tenant it authenticated
                 // into. Without this an account could put ANY return path
                 // on mail it submits - i.e. perfectly signed spoofing of a
-                // third party out of our own IPs (SMTP-02).
+                // third party out of our own IPs.
                 if let Some(sender) = address.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
                     // Copy the context out of `self` first: the check awaits,
                     // and a `&Session` borrow cannot live across an await in
